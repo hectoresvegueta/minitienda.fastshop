@@ -1,0 +1,10 @@
+{
+  "name": "mini-tienda-mercadopago",
+  "version": "1.0.0",
+  "description": "Mini tienda ligera con panel oscuro y pagos con Mercado Pago (Checkout Pro y suscripciones)",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node server.js", "dev": "node --watch server.js", "check": "node --check server.js && node --check public/admin.js && node --check public/store.js" },
+  "license": "MIT"
+}
