@@ -165,6 +165,6 @@ app.post('/api/admin/subscriptions/:id/:action', admin, async (req, res) => {
   const r = await fetch(`${MP}/preapproval/${encodeURIComponent(req.params.id)}`, { method: 'PUT', headers, body: JSON.stringify({ status }) });
   const b = await r.json(); res.status(r.status).json({ id: b.id, status: b.status });
 });
-app.get('/admin', (_req, res) => res.sendFile(path.resolve('public/admin.html')));
+app.get('/admin', (req, res) => res.sendFile(path.resolve("admin.html")));
 
 export default app;
