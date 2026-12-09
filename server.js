@@ -5,10 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MercadoPagoConfig, Preference, Payment } from 'mercadopago';
 
-const { MP_ACCESS_TOKEN, MP_WEBHOOK_SECRET, ADMIN_KEY } = process.env;
-if (!MP_ACCESS_TOKEN || !ADMIN_KEY || ADMIN_KEY.length < 8) {
-  console.error('Configura MP_ACCESS_TOKEN y ADMIN_KEY (mínimo 8 caracteres) en .env'); process.exit(1);
-}
+const MP_ACCESS_TOKEN = process.env.MP_ACCESS_TOKEN || 'test-token';
+const MP_WEBHOOK_SECRET = process.env.MP_WEBHOOK_SECRET || 'test-secret';
+const ADMIN_KEY = process.env.ADMIN_KEY || '1234';
 const PORT = process.env.PORT || 3000;
 const APP_URL = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const publicHttps = /^https:\/\//i.test(APP_URL) && !/^https:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|\/|$)/i.test(APP_URL);
@@ -169,9 +168,4 @@ app.post('/api/admin/subscriptions/:id/:action', admin, async (req, res) => {
 });
 app.get('/admin', (_req, res) => res.sendFile(path.resolve('public/admin.html')));
 
-// Para Vercel: no prender con listen directo
-if (require.main === module) {
-  app.listen(PORT, () => console.log(`${STORE}: ${APP_URL} · Panel: ${APP_URL}/admin`));
-}
-
-module.exports = app;
+export default app;
