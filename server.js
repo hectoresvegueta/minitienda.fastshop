@@ -169,4 +169,9 @@ app.post('/api/admin/subscriptions/:id/:action', admin, async (req, res) => {
 });
 app.get('/admin', (_req, res) => res.sendFile(path.resolve('public/admin.html')));
 
-app.listen(PORT, () => console.log(`${STORE}: ${APP_URL}  ·  Panel: ${APP_URL}/admin`));
+// Para Vercel: no prender con listen directo
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`${STORE}: ${APP_URL} · Panel: ${APP_URL}/admin`));
+}
+
+module.exports = app;
