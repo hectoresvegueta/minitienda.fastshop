@@ -2,7 +2,9 @@ import 'dotenv/config';
 import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
+import path from 'path';
+import { fileURLToPath } from 'url';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import { MercadoPagoConfig, Preference, Payment } from 'mercadopago';
 
 const MP_ACCESS_TOKEN = process.env.MP_ACCESS_TOKEN || 'test-token';
@@ -37,7 +39,7 @@ app.use((_req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '600kb' }));
-app.use(express.static('.'));
+app.use(express.static(__dirname));
 
 // ── Páginas para clientes (renderizadas en el servidor, ligeras) ──
 const MASCOT = '<svg class="mascot" viewBox="0 0 80 90" aria-hidden="true"><path d="M16 30h48l5 52H11z" fill="#6fd01c"/><path d="M28 30c0-14 24-14 24 0" fill="none" stroke="#a6f23a" stroke-width="5"/><rect x="19" y="44" width="19" height="12" rx="5" fill="#06100b"/><rect x="42" y="44" width="19" height="12" rx="5" fill="#06100b"/><path d="M38 49h4" stroke="#06100b" stroke-width="3"/><path d="M30 67q10 9 20 0" fill="none" stroke="#06100b" stroke-width="3" stroke-linecap="round"/></svg>';
