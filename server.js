@@ -19,12 +19,11 @@ const headers = { Authorization: `Bearer ${MP_ACCESS_TOKEN}`, 'Content-Type': 'a
 const client = new MercadoPagoConfig({ accessToken: MP_ACCESS_TOKEN });
 
 // ── Base de datos ligera en un archivo JSON (reemplázala por Postgres/SQLite si escalas) ──
-const DB_FILE = process.env.DB_FILE || './data/db.json';
+const DB_FILE = '/tmp/db.json';
 let db = { products: [], orders: [], subs: [] };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch {}
-const save = () => { fs.mkdirSync(path.dirname(DB_FILE), { recursive: true }); fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); };
-const seen = new Set();
 
+const save = () => { try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } catch {} };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => new Intl.NumberFormat('es-MX', { style: 'currency', currency: CUR, maximumFractionDigits: 2 }).format(n);
 const slugify = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'producto';
