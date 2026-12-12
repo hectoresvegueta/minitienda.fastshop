@@ -1,5 +1,7 @@
 {
   "rewrites": [
+    { "source": "/admin/app.css", "destination": "/app.css" },
+    { "source": "/admin/admin.js", "destination": "/admin.js" },
     { "source": "/api/(.*)", "destination": "/server.js" },
     { "source": "/admin", "destination": "/server.js" },
     { "source": "/admin/(.*)", "destination": "/server.js" }
