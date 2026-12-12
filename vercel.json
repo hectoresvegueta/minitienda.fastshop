@@ -1,10 +1,19 @@
 {
-  "rewrites": [
-    { "source": "/admin/app.css", "destination": "/app.css" },
-    { "source": "/admin/admin.js", "destination": "/admin.js" },
-    { "source": "/api/(.*)", "destination": "/server.js" },
-    { "source": "/admin", "destination": "/server.js" },
-    { "source": "/admin/(.*)", "destination": "/server.js" },
-    { "source": "/", "destination": "/server.js" }
+  "version": 2,
+  "builds": [
+    { "src": "server.js", "use": "@vercel/node" },
+    { "src": "app.css", "use": "@vercel/static" },
+    { "src": "admin.js", "use": "@vercel/static" },
+    { "src": "app.js", "use": "@vercel/static" },
+    { "src": "admin.html", "use": "@vercel/static" },
+    { "src": "index.html", "use": "@vercel/static" }
+  ],
+  "routes": [
+    { "src": "/app.css", "dest": "/app.css" },
+    { "src": "/admin.js", "dest": "/admin.js" },
+    { "src": "/app.js", "dest": "/app.js" },
+    { "src": "/admin/app.css", "dest": "/app.css" },
+    { "src": "/admin/admin.js", "dest": "/admin.js" },
+    { "src": "/(.*)", "dest": "/server.js" }
   ]
 }
