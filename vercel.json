@@ -4,6 +4,7 @@
     { "source": "/admin/admin.js", "destination": "/admin.js" },
     { "source": "/api/(.*)", "destination": "/server.js" },
     { "source": "/admin", "destination": "/server.js" },
-    { "source": "/admin/(.*)", "destination": "/server.js" }
+    { "source": "/admin/(.*)", "destination": "/server.js" },
+    { "source": "/", "destination": "/server.js" }
   ]
 }
