@@ -38,7 +38,7 @@ async function save() {
     await fetch(UPSTASH_URL + '/set/db/' + encodeURIComponent(JSON.stringify(db)), { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
   } catch {}
 }
-loadDb();
+// NO cargar solo al inicio. Se carga en cada pedido, abajo en el middleware.
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => new Intl.NumberFormat('es-MX', { style: 'currency', currency: CUR, maximumFractionDigits: 2 }).format(n);
 const slugify = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'producto';
@@ -52,6 +52,8 @@ app.use((_req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '600kb' }));
+// FIX: Antes de cada pedido, leer siempre de Upstash para no usar memoria vacía
+app.use(async (req, res, next) => { await loadDb(); next(); });
 app.use(express.static(__dirname));
 
 // ── Páginas para clientes (renderizadas en el servidor, ligeras) ──
