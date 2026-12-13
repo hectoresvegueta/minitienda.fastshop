@@ -1,7 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,41 +19,45 @@ const MP = 'https://api.mercadopago.com';
 const headers = { Authorization: `Bearer ${MP_ACCESS_TOKEN}`, 'Content-Type': 'application/json' };
 const client = new MercadoPagoConfig({ accessToken: MP_ACCESS_TOKEN });
 
-// — Base de datos en Upstash Redis, con candado anti-borrado —
+// — Upstash SIN memoria global, con fila para que no se pisen —
 const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL;
 const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
-let db = { products: [], orders: [], subs: [] };
 let seen = new Set();
-let allowEmptySave = false;
+let writeLock = Promise.resolve();
 
-async function fetchUpstash() {
+async function getDb() {
   try {
-    if (!UPSTASH_URL || !UPSTASH_TOKEN) return null;
-    const r = await fetch(UPSTASH_URL + '/get/db', { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
+    if (!UPSTASH_URL || !UPSTASH_TOKEN) return { products: [], orders: [], subs: [] };
+    const r = await fetch(UPSTASH_URL + '/get/db', { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN }, cache: 'no-store' });
     const j = await r.json();
-    if (j.result) return JSON.parse(j.result);
-    return null;
-  } catch { return null; }
-}
-
-async function loadDb() {
-  const fresh = await fetchUpstash();
-  if (fresh) db = { products: fresh.products || [], orders: fresh.orders || [], subs: fresh.subs || [] };
-}
-
-async function save(forceEmpty = false) {
-  try {
-    if (!UPSTASH_URL || !UPSTASH_TOKEN) return;
-    // CANDADO: si intentamos guardar vacio pero en Upstash habia productos, NO borrar
-    if (!forceEmpty && !allowEmptySave) {
-      if (!db.products || db.products.length === 0) {
-        const viejo = await fetchUpstash();
-        if (viejo && viejo.products && viejo.products.length > 0) return;
-      }
+    if (j.result) {
+      const d = JSON.parse(j.result);
+      return { products: d.products || [], orders: d.orders || [], subs: d.subs || [] };
     }
-    allowEmptySave = false;
-    await fetch(UPSTASH_URL + '/set/db/' + encodeURIComponent(JSON.stringify(db)), { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
-  } catch {}
+    return { products: [], orders: [], subs: [] };
+  } catch { return { products: [], orders: [], subs: [] }; }
+}
+async function setDb(newDb) {
+  if (!UPSTASH_URL || !UPSTASH_TOKEN) return;
+  await fetch(UPSTASH_URL + '/set/db/' + encodeURIComponent(JSON.stringify(newDb)), { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
+}
+// Solo 1 guardado a la vez, en fila
+async function withLock(fn) {
+  let release;
+  const next = new Promise(r => release = r);
+  const prev = writeLock;
+  writeLock = next;
+  await prev;
+  try { return await fn(); } finally { release(); }
+}
+// Leer fresco, modificar, guardar fresco, todo junto
+async function updateDb(fn) {
+  return withLock(async () => {
+    const db = await getDb();
+    const out = await fn(db);
+    await setDb(db);
+    return out;
+  });
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -66,20 +69,18 @@ const app = express();
 app.disable('x-powered-by');
 app.use((_req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; frame-ancestors 'none'" });
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:[STRIPPED] script-src 'self'; style-src 'self'; frame-ancestors 'none'", 'Cache-Control': 'no-store' });
   next();
 });
 app.use(express.json({ limit: '600kb' }));
-// FIX: Antes de cada pedido, leer siempre de Upstash para no usar memoria vacia
-app.use(async (req, res, next) => { await loadDb(); next(); });
-app.use(express.static(__dirname));
+app.use(express.static(__dirname, { maxAge: 0 }));
 
-// — Paginas para clientes —
 const MASCOT = '<svg class="mascot" viewBox="0 0 80 90" aria-hidden="true"><path d="M16 30h48l5 52H11z" fill="#6fd01c"/><path d="M28 30c0-14 24-14 24 0" fill="none" stroke="#a6f23a" stroke-width="5"/><rect x="19" y="44" width="19" height="12" rx="5" fill="#06100b"/><rect x="42" y="44" width="19" height="12" rx="5" fill="#06100b"/><path d="M38 49h4" stroke="#06100b" stroke-width="3"/><path d="M30 67q10 9 20 0" fill="none" stroke="#06100b" stroke-width="3" stroke-linecap="round"/></svg>';
 const layout = (title, body) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0a110e"><title>${esc(title)}</title><link rel="stylesheet" href="/app.css"><body><main class="wrap"><a class="brand" href="/">${MASCOT}<h1>${esc(STORE)}</h1></a>${body}<p id="msg" class="err" role="alert"></p><p class="foot">Pagos protegidos por Mercado Pago · Tarjetas de crédito y débito, saldo y efectivo</p></main><script src="/store.js"></script>`;
 const card = p => `<a class="card" href="/p/${esc(p.slug)}"><span class="pimg">${p.img ? `<img alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}</span><span class="pb"><strong>${esc(p.title)}</strong><br><span class="price">${money(p.price)}</span>${p.stock !== undefined ? `<br><small>Stock: ${p.stock}</small>` : ''}</span></a>`;
 
-app.get('/', (req, res) => {
+app.get('/', async (req, res) => {
+  const db = await getDb();
   const q = String(req.query.q || '').toLowerCase().trim();
   const cat = String(req.query.cat || '').trim();
   let ps = db.products.filter(p => p.active);
@@ -92,15 +93,17 @@ app.get('/', (req, res) => {
   res.send(layout(STORE, `<p class="mu">Hecho con cariño. Elige tu favorito y paga seguro.</p>${searchBar}<section class="grid">${ps.map(card).join('') || '<p class="mu">Pronto habrá productos.</p>'}</section>${plan}`));
 });
 
-app.get('/p/:slug', (req, res) => {
+app.get('/p/:slug', async (req, res) => {
+  const db = await getDb();
   const p = db.products.find(x => x.slug === req.params.slug && x.active);
   if (!p) return res.status(404).send(layout('No encontrado', '<p>Este producto ya no está disponible.</p><a class="btn" href="/">Ver productos</a>'));
-  p.views = (p.views || 0) + 1; save();
+  // Sumar vista en fila, sin pisar
+  updateDb(async (fresh) => { const fp = fresh.products.find(x => x.slug === req.params.slug); if (fp) fp.views = (fp.views || 0) + 1; }).catch(()=>{});
   res.send(layout(p.title, `<a href="/" style="display:inline-block;background:#fff;border:1px solid #ddd;padding:10px 16px;border-radius:999px;text-decoration:none;color:#111;font-weight:800">← Volver al menú principal</a><br><br>${p.img ? `<img class="hero" alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}<h2>${esc(p.title)}</h2>${p.category ? `<span class="pill">${esc(p.category)}</span>` : ''}<p class="mu">${esc(p.desc)}</p>${p.stock !== undefined ? `<p class="mu">Stock disponible: <strong>${p.stock}</strong></p>` : ''}<div class="price big">${money(p.price)}</div><button class="btn" data-pay="${esc(p.id)}">Pagar con Mercado Pago</button>`));
 });
 
-// — API publica para app grande: buscar, categorias, productos —
-app.get('/api/products', (_req, res) => {
+app.get('/api/products', async (_req, res) => {
+  const db = await getDb();
   const q = String(_req.query.q || '').toLowerCase().trim();
   const cat = String(_req.query.cat || '').trim();
   let ps = db.products.filter(p => p.active);
@@ -108,13 +111,17 @@ app.get('/api/products', (_req, res) => {
   if (cat) ps = ps.filter(p => p.category === cat);
   res.json(ps.reverse());
 });
-app.get('/api/categories', (_req, res) => {
+app.get('/api/categories', async (_req, res) => {
+  const db = await getDb();
   res.json([...new Set(db.products.filter(p => p.active && p.category).map(p => p.category))]);
 });
-app.get('/api/health', (_req, res) => res.json({ ok: true, products: db.products.length, orders: db.orders.length }));
+app.get('/api/health', async (_req, res) => {
+  const db = await getDb();
+  res.json({ ok: true, products: db.products.length, orders: db.orders.length });
+});
 
-// — Pago unico (Checkout Pro) —
 app.post('/api/checkout', async (req, res) => {
+  const db = await getDb();
   const p = db.products.find(x => x.id === req.body?.productId && x.active);
   if (!p) return res.status(400).json({ error: 'Producto no disponible.' });
   if (p.stock !== undefined && p.stock <= 0) return res.status(400).json({ error: 'Sin stock.' });
@@ -127,12 +134,11 @@ app.post('/api/checkout', async (req, res) => {
       notification_url: process.env.WEBHOOK_URL || undefined,
       external_reference: ref, statement_descriptor: STORE.slice(0, 22)
     } });
-    db.orders.push({ id: ref, productId: p.id, title: p.title, amount: p.price, status: 'pending', createdAt: Date.now() }); await save();
+    await updateDb(async (fresh) => { fresh.orders.push({ id: ref, productId: p.id, title: p.title, amount: p.price, status: 'pending', createdAt: Date.now() }); });
     res.json({ url: pref.init_point });
   } catch (e) { console.error('checkout', e?.message); res.status(502).json({ error: 'No pudimos iniciar el pago. Intenta de nuevo.' }); }
 });
 
-// — Suscripcion mensual —
 app.post('/api/subscribe', async (req, res) => {
   const email = String(req.body?.email || '').trim();
   if (PLAN.amount <= 0 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Revisa tu correo.' });
@@ -143,34 +149,34 @@ app.post('/api/subscribe', async (req, res) => {
       auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: PLAN.amount, currency_id: CUR },
       back_url: `${APP_URL}/resultado/suscripcion`, status: 'pending' }) });
     const b = await r.json();
-    if (!r.ok || !b.init_point) { console.error('preapproval', r.status, b.message || b.error); return res.status(502).json({ error: 'No pudimos iniciar la suscripción.' }); }
-    db.subs.push({ id: ref, mpId: b.id, email, status: b.status, createdAt: Date.now() }); await save();
+    if (!r.ok || !b.init_point) return res.status(502).json({ error: 'No pudimos iniciar la suscripción.' });
+    await updateDb(async (fresh) => { fresh.subs.push({ id: ref, mpId: b.id, email, status: b.status, createdAt: Date.now() }); });
     res.json({ url: b.init_point });
   } catch (e) { console.error('subscribe', e?.message); res.status(502).json({ error: 'No pudimos iniciar la suscripción.' }); }
 });
 
-function applyPayment(p) {
-  const o = db.orders.find(x => x.id === p.external_reference);
-  if (!o || Number(p.transaction_amount) !== o.amount) return;
-  o.status = p.status;
-  if (p.status === 'approved' && !o.paidAt) {
-    o.paidAt = Date.now(); o.method = p.payment_method_id || '';
-    const n = p.payer?.first_name; o.buyer = n ? `${n} ${(p.payer.last_name || '').charAt(0)}.`.trim() : 'Cliente';
-    const pr = db.products.find(x => x.id === o.productId);
-    if (pr) { pr.sales = (pr.sales || 0) + 1; if (pr.stock !== undefined && pr.stock > 0) pr.stock -= 1; }
-  }
-  save();
+async function applyPayment(p) {
+  await updateDb(async (db) => {
+    const o = db.orders.find(x => x.id === p.external_reference);
+    if (!o || Number(p.transaction_amount) !== o.amount) return;
+    o.status = p.status;
+    if (p.status === 'approved' && !o.paidAt) {
+      o.paidAt = Date.now(); o.method = p.payment_method_id || '';
+      const n = p.payer?.first_name; o.buyer = n ? `${n} ${(p.payer.last_name || '').charAt(0)}.`.trim() : 'Cliente';
+      const pr = db.products.find(x => x.id === o.productId);
+      if (pr) { pr.sales = (pr.sales || 0) + 1; if (pr.stock !== undefined && pr.stock > 0) pr.stock -= 1; }
+    }
+  });
 }
 app.get('/resultado/:estado', async (req, res) => {
   const { collection_id } = req.query; let extra = '';
   if (/^\d+$/.test(String(collection_id || ''))) {
-    try { const p = await new Payment(client).get({ id: collection_id }); await loadDb(); applyPayment(p); extra = `<p>Estado verificado: <strong class="ok">${esc(p.status)}</strong></p>`; } catch {}
+    try { const p = await new Payment(client).get({ id: collection_id }); await applyPayment(p); extra = `<p>Estado verificado: <strong class="ok">${esc(p.status)}</strong></p>`; } catch {}
   }
   const t = { exito: '¡Gracias por tu compra!', fallo: 'El pago no se completó', pendiente: 'Pago pendiente', suscripcion: 'Suscripción en proceso' }[req.params.estado] || 'Resultado';
   res.send(layout(t, `<h2>${t}</h2>${extra}<p class="mu">Te confirmaremos cuando Mercado Pago notifique el pago.</p><a class="btn" href="/">Volver a la tienda</a>`));
 });
 
-// — Webhook —
 app.post('/webhooks/mp', (req, res) => {
   const { ts, v1 } = Object.fromEntries(String(req.get('x-signature') || '').split(',').map(p => p.split('=').map(s => s.trim())));
   const requestId = req.get('x-request-id') || '';
@@ -185,52 +191,56 @@ app.post('/webhooks/mp', (req, res) => {
     if (seen.size > 1000) seen.clear();
     const get = async u => (await fetch(`${MP}${u}`, { headers })).json();
     try {
-      await loadDb();
-      if (type === 'payment') applyPayment(await get(`/v1/payments/${dataId}`));
-      else if (type === 'subscription_preapproval') { const s = await get(`/preapproval/${dataId}`); const x = db.subs.find(y => y.id === s.external_reference); if (x) { x.status = s.status; await save(); } }
-      else if (type === 'subscription_authorized_payment') console.log('[cobro mensual]', dataId);
+      if (type === 'payment') await applyPayment(await get(`/v1/payments/${dataId}`));
+      else if (type === 'subscription_preapproval') { const s = await get(`/preapproval/${dataId}`); await updateDb(async (db) => { const x = db.subs.find(y => y.id === s.external_reference); if (x) x.status = s.status; }); }
     } catch (e) { console.error('webhook', e?.message); }
   });
 });
 
-// — API del panel —
 const admin = (req, res, next) => safeEq(req.get('x-admin-key') || '', ADMIN_KEY) ? next() : res.status(403).json({ error: 'No autorizado.' });
 const view = p => ({ ...p, url: `${APP_URL}/p/${p.slug}` });
-app.get('/api/admin/products', admin, (_req, res) => res.json(db.products.slice().reverse().map(view)));
+app.get('/api/admin/products', admin, async (_req, res) => {
+  const db = await getDb();
+  res.json(db.products.slice().reverse().map(view));
+});
 app.post('/api/admin/products', admin, async (req, res) => {
-  await loadDb();
   const { title, price, category, desc, img, stock } = req.body || {}, pr = Number(price);
-  const badImg = img && (!/^data:image\/(jpeg|png|webp);base64,/.test(img) || String(img).length > 400000);
+  const badImg = img && (!/^data:image\/(jpeg|png|webp);base64,[STRIPPED].test(img) || String(img).length > 400000);
   if (!title || String(title).length > 60 || !(pr > 0 && pr <= 1e6) || badImg) return res.status(400).json({ error: 'Revisa nombre, precio y foto.' });
   const p = { id: crypto.randomUUID(), slug: `${slugify(String(title))}-${crypto.randomBytes(2).toString('hex')}`, title: String(title).trim(), price: Math.round(pr * 100) / 100,
     category: String(category || '').slice(0, 30), desc: String(desc || '').slice(0, 200), img: img || '', stock: stock === undefined || stock === '' ? 100 : Number(stock), active: true, sales: 0, views: 0, createdAt: Date.now() };
-  db.products.push(p); await save(); res.json(view(p));
+  await updateDb(async (fresh) => { fresh.products.push(p); });
+  res.json(view(p));
 });
 app.patch('/api/admin/products/:id', admin, async (req, res) => {
-  await loadDb();
-  const p = db.products.find(x => x.id === req.params.id); if (!p) return res.status(404).json({ error: 'No existe.' });
   const b = req.body || {};
-  if (typeof b.active === 'boolean') p.active = b.active;
-  if (b.title) p.title = String(b.title).slice(0, 60);
-  if (b.price !== undefined && Number(b.price) > 0) p.price = Math.round(Number(b.price) * 100) / 100;
-  if (b.category !== undefined) p.category = String(b.category).slice(0, 30);
-  if (b.desc !== undefined) p.desc = String(b.desc).slice(0, 200);
-  if (b.img !== undefined) p.img = b.img;
-  if (b.stock !== undefined && Number(b.stock) >= 0) p.stock = Number(b.stock);
-  await save(); res.json(view(p));
+  let found = null;
+  await updateDb(async (fresh) => {
+    const p = fresh.products.find(x => x.id === req.params.id);
+    if (!p) return;
+    found = p;
+    if (typeof b.active === 'boolean') p.active = b.active;
+    if (b.title) p.title = String(b.title).slice(0, 60);
+    if (b.price !== undefined && Number(b.price) > 0) p.price = Math.round(Number(b.price) * 100) / 100;
+    if (b.category !== undefined) p.category = String(b.category).slice(0, 30);
+    if (b.desc !== undefined) p.desc = String(b.desc).slice(0, 200);
+    if (b.img !== undefined) p.img = b.img;
+    if (b.stock !== undefined && Number(b.stock) >= 0) p.stock = Number(b.stock);
+  });
+  if (!found) return res.status(404).json({ error: 'No existe.' });
+  res.json(view(found));
 });
 app.delete('/api/admin/products/:id', admin, async (req, res) => {
-  await loadDb();
-  const antes = db.products.length;
-  db.products = db.products.filter(x => x.id !== req.params.id);
-  // Si borramos el ultimo, permitir guardar vacio a proposito
-  if (db.products.length === 0 && antes > 0) await save(true);
-  else await save();
+  await updateDb(async (fresh) => { fresh.products = fresh.products.filter(x => x.id !== req.params.id); });
   res.json({ ok: true });
 });
-app.get('/api/admin/orders', admin, (_req, res) => res.json(db.orders.slice().reverse()));
+app.get('/api/admin/orders', admin, async (_req, res) => {
+  const db = await getDb();
+  res.json(db.orders.slice().reverse());
+});
 app.get('/api/admin/status', admin, (_req, res) => res.json({ webhook: Boolean(MP_WEBHOOK_SECRET), webhookUrl: process.env.WEBHOOK_URL || null, appUrl: APP_URL, publicHttps, currency: CUR }));
-app.get('/api/admin/summary', admin, (_req, res) => {
+app.get('/api/admin/summary', admin, async (_req, res) => {
+  const db = await getDb();
   const paid = db.orders.filter(o => o.status === 'approved' && o.paidAt);
   const d0 = new Date(); d0.setHours(0, 0, 0, 0); const t0 = d0.getTime(), y0 = t0 - 864e5;
   const today = paid.filter(o => o.paidAt >= t0), yest = paid.filter(o => o.paidAt >= y0 && o.paidAt < t0);
