@@ -171,7 +171,7 @@ const view = p => ({ ...p, finalPrice: finalPrice(p), url: `${APP_URL}/p/${p.slu
 app.get('/api/admin/products', admin, async (_req, res) => { const db = await getDb(); res.json(db.products.slice().reverse().map(view)); });
 app.post('/api/admin/products', admin, async (req, res) => {
   const { title, price, category, desc, img, stock, offerPrice, onOffer, isFashion } = req.body || {}, pr = Number(price);
-  const badImg = img && (!/^data:image\/(jpeg|png|webp);base64,[STRIPPED].test(img) || String(img).length > 400000);
+  const badImg = img && (!String(img).startsWith('data:image/') || String(img).length > 400000);
   if (!title || String(title).length > 60 || !(pr > 0 && pr <= 1e6) || badImg) return res.status(400).json({ error: 'Revisa nombre, precio y foto.' });
   const p = { id: crypto.randomUUID(), slug: `${slugify(String(title))}-${crypto.randomBytes(2).toString('hex')}`, title: String(title).trim(), price: Math.round(pr * 100) / 100, category: String(category || 'Moda').slice(0, 30), desc: String(desc || '').slice(0, 200), img: img || '', stock: stock === undefined || stock === '' ? 100 : Number(stock), offerPrice: offerPrice ? Number(offerPrice) : null, onOffer: Boolean(onOffer), isFashion: Boolean(isFashion) || String(category || '').toLowerCase().includes('moda'), active: true, sales: 0, views: 0, createdAt: Date.now() };
   await updateDb(async (fresh) => { fresh.products.push(p); });
