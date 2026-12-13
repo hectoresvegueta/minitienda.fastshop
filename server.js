@@ -27,21 +27,20 @@ let writeLock = Promise.resolve();
 
 async function getDb() {
   try {
-    if (!UPSTASH_URL || !UPSTASH_TOKEN) return { products: [], orders: [], subs: [] };
+    if (!UPSTASH_URL || !UPSTASH_TOKEN) return { products: [], orders: [], subs: [], coupons: [] };
     const r = await fetch(UPSTASH_URL + '/get/db', { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN }, cache: 'no-store' });
     const j = await r.json();
     if (j.result) {
       const d = JSON.parse(j.result);
-      return { products: d.products || [], orders: d.orders || [], subs: d.subs || [] };
+      return { products: d.products || [], orders: d.orders || [], subs: d.subs || [], coupons: d.coupons || [{ code: 'BIENVENIDA10', pct: 10, active: true, uses: 0 }] };
     }
-    return { products: [], orders: [], subs: [] };
-  } catch { return { products: [], orders: [], subs: [] }; }
+    return { products: [], orders: [], subs: [], coupons: [{ code: 'BIENVENIDA10', pct: 10, active: true, uses: 0 }] };
+  } catch { return { products: [], orders: [], subs: [], coupons: [] }; }
 }
 async function setDb(newDb) {
   if (!UPSTASH_URL || !UPSTASH_TOKEN) return;
   await fetch(UPSTASH_URL + '/set/db/' + encodeURIComponent(JSON.stringify(newDb)), { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
 }
-// Solo 1 guardado a la vez, en fila
 async function withLock(fn) {
   let release;
   const next = new Promise(r => release = r);
@@ -50,7 +49,6 @@ async function withLock(fn) {
   await prev;
   try { return await fn(); } finally { release(); }
 }
-// Leer fresco, modificar, guardar fresco, todo junto
 async function updateDb(fn) {
   return withLock(async () => {
     const db = await getDb();
@@ -58,6 +56,15 @@ async function updateDb(fn) {
     await setDb(db);
     return out;
   });
+}
+function finalPrice(p) {
+  if (p.onOffer && p.offerPrice && Number(p.offerPrice) > 0) return Number(p.offerPrice);
+  return Number(p.price);
+}
+function priceWithCoupon(p, coupon) {
+  let pr = finalPrice(p);
+  if (coupon && coupon.active) pr = Math.round(pr * (100 - Number(coupon.pct)) / 100 * 100) / 100;
+  return pr;
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -76,30 +83,46 @@ app.use(express.json({ limit: '600kb' }));
 app.use(express.static(__dirname, { maxAge: 0 }));
 
 const MASCOT = '<svg class="mascot" viewBox="0 0 80 90" aria-hidden="true"><path d="M16 30h48l5 52H11z" fill="#6fd01c"/><path d="M28 30c0-14 24-14 24 0" fill="none" stroke="#a6f23a" stroke-width="5"/><rect x="19" y="44" width="19" height="12" rx="5" fill="#06100b"/><rect x="42" y="44" width="19" height="12" rx="5" fill="#06100b"/><path d="M38 49h4" stroke="#06100b" stroke-width="3"/><path d="M30 67q10 9 20 0" fill="none" stroke="#06100b" stroke-width="3" stroke-linecap="round"/></svg>';
-const layout = (title, body) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0a110e"><title>${esc(title)}</title><link rel="stylesheet" href="/app.css"><body><main class="wrap"><a class="brand" href="/">${MASCOT}<h1>${esc(STORE)}</h1></a>${body}<p id="msg" class="err" role="alert"></p><p class="foot">Pagos protegidos por Mercado Pago · Tarjetas de crédito y débito, saldo y efectivo</p></main><script src="/store.js"></script>`;
-const card = p => `<a class="card" href="/p/${esc(p.slug)}"><span class="pimg">${p.img ? `<img alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}</span><span class="pb"><strong>${esc(p.title)}</strong><br><span class="price">${money(p.price)}</span>${p.stock !== undefined ? `<br><small>Stock: ${p.stock}</small>` : ''}</span></a>`;
+const layout = (title, body) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0a110e"><title>${esc(title)}</title><link rel="stylesheet" href="/app.css"><body><main class="wrap"><a class="brand" href="/">${MASCOT}<h1>${esc(STORE)}</h1></a>${body}<p id="msg" class="err" role="alert"></p><p class="foot">Pagos protegidos por 【entity-Mercado Pago¦canonical_name=Mercado Pago】 · Tarjetas de crédito y débito, saldo y efectivo</p></main><script src="/store.js"></script>`;
+const card = p => {
+  const fp = finalPrice(p);
+  const isOffer = p.onOffer && p.offerPrice;
+  const off = isOffer ? Math.round((1 - fp / Number(p.price)) * 100) : 0;
+  return `<a class="card" href="/p/${esc(p.slug)}"><span class="pimg">${p.img ? `<img alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}</span><span class="pb"><strong>${esc(p.title)}</strong><br>${isOffer ? `<span style="text-decoration:line-through;opacity:.6">${money(p.price)}</span> <span class="price">${money(fp)}</span> <span class="pill" style="background:#ff2d55;color:#fff">-${off}% OFERTA</span>` : `<span class="price">${money(fp)}</span>`}${p.stock !== undefined ? `<br><small>Stock: ${p.stock}</small>` : ''}</span></a>`;
+};
 
 app.get('/', async (req, res) => {
   const db = await getDb();
   const q = String(req.query.q || '').toLowerCase().trim();
   const cat = String(req.query.cat || '').trim();
+  const onlyOffer = req.query.oferta === '1';
+  const onlyModa = req.query.moda === '1';
   let ps = db.products.filter(p => p.active);
   if (q) ps = ps.filter(p => p.title.toLowerCase().includes(q) || String(p.desc || '').toLowerCase().includes(q));
   if (cat) ps = ps.filter(p => p.category === cat);
-  ps = ps.reverse();
-  const cats = [...new Set(db.products.filter(p => p.active && p.category).map(p => p.category))];
-  const plan = PLAN.amount > 0 ? `<h2>Suscripción mensual</h2><div class="card"><strong>${esc(PLAN.reason)}</strong><div class="price">${money(PLAN.amount)} <small>/ mes</small></div><label for="subemail">Tu correo</label><input id="subemail" type="email" autocomplete="email"><button class="btn" data-sub>Suscribirme</button></div>` : '';
+  if (onlyOffer) ps = ps.filter(p => p.onOffer);
+  if (onlyModa) ps = ps.filter(p => String(p.category || '').toLowerCase().includes('moda') || p.isFashion);
+  const all = db.products.filter(p => p.active);
+  const cats = [...new Set(all.filter(p => p.category).map(p => p.category))];
+  const ofertas = all.filter(p => p.onOffer);
+  const moda = all.filter(p => String(p.category || '').toLowerCase().includes('moda') || p.isFashion);
+  const plan = PLAN.amount > 0 ? `<h2>Suscripción mensual</h2><div class="card"><strong>${esc(PLAN.reason)}</strong><div class="price">${money(PLAN.amount)} <small>/ mes</small></div><label>Tu correo</label><input id="subemail" type="email"><button class="btn" data-sub>Suscribirme</button></div>` : '';
+  const menu = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:14px 0"><a href="/" class="pill" style="background:#111;color:#fff;text-decoration:none;padding:10px 14px">Todos</a>${cats.map(c => `<a href="/?cat=${encodeURIComponent(c)}" class="pill" style="background:#eee;text-decoration:none;padding:10px 14px;color:#111">${esc(c)}</a>`).join('')}<a href="/?oferta=1" class="pill" style="background:#ff2d55;color:#fff;text-decoration:none;padding:10px 14px">🔥 Ofertas</a><a href="/?moda=1" class="pill" style="background:#111;color:#fff;text-decoration:none;padding:10px 14px">👗 Moda</a></div>`;
+  const cupon = `<div style="background:#fff3cd;border:1px dashed #ff9800;padding:14px;border-radius:14px;margin:12px 0"><strong>🎟️ Cupón BIENVENIDA10:</strong> 10% de descuento en tu primer pedido. Escríbelo al pagar.</div>`;
   const searchBar = `<form method="get" action="/" style="display:flex;gap:8px;margin:12px 0;flex-wrap:wrap"><input name="q" value="${esc(req.query.q || '')}" placeholder="Buscar producto..." style="flex:1;padding:12px;border-radius:12px;border:1px solid #ddd"><select name="cat" style="padding:12px;border-radius:12px;border:1px solid #ddd"><option value="">Todas las categorias</option>${cats.map(c => `<option value="${esc(c)}" ${c === cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><button class="btn" type="submit">Buscar</button></form>`;
-  res.send(layout(STORE, `<p class="mu">Hecho con cariño. Elige tu favorito y paga seguro.</p>${searchBar}<section class="grid">${ps.map(card).join('') || '<p class="mu">Pronto habrá productos.</p>'}</section>${plan}`));
+  const ofertasHtml = !q && !cat && !onlyOffer && !onlyModa && ofertas.length ? `<h2>🔥 Ofertas de hoy</h2><section class="grid">${ofertas.slice().reverse().map(card).join('')}</section>` : '';
+  const modaHtml = !q && !cat && !onlyOffer && !onlyModa && moda.length ? `<h2>👗 Moda destacada</h2><section class="grid">${moda.slice().reverse().map(card).join('')}</section>` : '';
+  ps = ps.reverse();
+  res.send(layout(STORE, `<p class="mu">Hecho con cariño. Elige tu favorito y paga seguro.</p>${menu}${cupon}${searchBar}${ofertasHtml}${modaHtml}<h2>${onlyOffer ? 'Ofertas' : onlyModa ? 'Moda' : cat ? esc(cat) : 'Todos los productos'}</h2><section class="grid">${ps.map(card).join('') || '<p class="mu">Pronto habrá productos.</p>'}</section>${plan}`));
 });
 
 app.get('/p/:slug', async (req, res) => {
   const db = await getDb();
   const p = db.products.find(x => x.slug === req.params.slug && x.active);
   if (!p) return res.status(404).send(layout('No encontrado', '<p>Este producto ya no está disponible.</p><a class="btn" href="/">Ver productos</a>'));
-  // Sumar vista en fila, sin pisar
   updateDb(async (fresh) => { const fp = fresh.products.find(x => x.slug === req.params.slug); if (fp) fp.views = (fp.views || 0) + 1; }).catch(()=>{});
-  res.send(layout(p.title, `<a href="/" style="display:inline-block;background:#fff;border:1px solid #ddd;padding:10px 16px;border-radius:999px;text-decoration:none;color:#111;font-weight:800">← Volver al menú principal</a><br><br>${p.img ? `<img class="hero" alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}<h2>${esc(p.title)}</h2>${p.category ? `<span class="pill">${esc(p.category)}</span>` : ''}<p class="mu">${esc(p.desc)}</p>${p.stock !== undefined ? `<p class="mu">Stock disponible: <strong>${p.stock}</strong></p>` : ''}<div class="price big">${money(p.price)}</div><button class="btn" data-pay="${esc(p.id)}">Pagar con Mercado Pago</button>`));
+  const fp = finalPrice(p);
+  res.send(layout(p.title, `<a href="/" style="display:inline-block;background:#fff;border:1px solid #ddd;padding:10px 16px;border-radius:999px;text-decoration:none;color:#111;font-weight:800">← Volver al menú principal</a><br><br>${p.img ? `<img class="hero" alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}<h2>${esc(p.title)}</h2>${p.category ? `<span class="pill">${esc(p.category)}</span>` : ''}${p.onOffer ? `<span class="pill" style="background:#ff2d55;color:#fff">OFERTA</span>` : ''}${p.isFashion ? `<span class="pill">👗 MODA</span>` : ''}<p class="mu">${esc(p.desc)}</p>${p.stock !== undefined ? `<p class="mu">Stock disponible: <strong>${p.stock}</strong></p>` : ''}<div>${p.onOffer ? `<span style="text-decoration:line-through;opacity:.6">${money(p.price)}</span> ` : ''}<span class="price big">${money(fp)}</span></div><label>Cupón (opcional)</label><input id="cupon" placeholder="Ej: BIENVENIDA10" style="padding:12px;border-radius:12px;border:1px solid #ddd;width:100%;margin:8px 0"><button class="btn" data-pay="${esc(p.id)}">Pagar con 【entity-Mercado Pago¦canonical_name=Mercado Pago】</button><p class="mu">Si tienes cupón, escríbelo antes de pagar. Se aplica el descuento.</p>`));
 });
 
 app.get('/api/products', async (_req, res) => {
@@ -109,33 +132,51 @@ app.get('/api/products', async (_req, res) => {
   let ps = db.products.filter(p => p.active);
   if (q) ps = ps.filter(p => p.title.toLowerCase().includes(q));
   if (cat) ps = ps.filter(p => p.category === cat);
+  if (_req.query.oferta === '1') ps = ps.filter(p => p.onOffer);
+  if (_req.query.moda === '1') ps = ps.filter(p => String(p.category || '').toLowerCase().includes('moda') || p.isFashion);
   res.json(ps.reverse());
 });
 app.get('/api/categories', async (_req, res) => {
   const db = await getDb();
   res.json([...new Set(db.products.filter(p => p.active && p.category).map(p => p.category))]);
 });
+app.get('/api/coupons', async (_req, res) => {
+  const db = await getDb();
+  res.json((db.coupons || []).filter(c => c.active).map(c => ({ code: c.code, pct: c.pct })));
+});
+app.post('/api/validate-coupon', async (req, res) => {
+  const db = await getDb();
+  const code = String(req.body?.code || '').trim().toUpperCase();
+  const c = (db.coupons || []).find(x => x.code.toUpperCase() === code && x.active);
+  if (!c) return res.status(400).json({ error: 'Cupón no válido.' });
+  res.json({ code: c.code, pct: c.pct });
+});
 app.get('/api/health', async (_req, res) => {
   const db = await getDb();
-  res.json({ ok: true, products: db.products.length, orders: db.orders.length });
+  res.json({ ok: true, products: db.products.length, orders: db.orders.length, coupons: (db.coupons || []).length });
 });
 
+// — Pago único —
 app.post('/api/checkout', async (req, res) => {
   const db = await getDb();
   const p = db.products.find(x => x.id === req.body?.productId && x.active);
   if (!p) return res.status(400).json({ error: 'Producto no disponible.' });
   if (p.stock !== undefined && p.stock <= 0) return res.status(400).json({ error: 'Sin stock.' });
+  let coupon = null;
+  const code = String(req.body?.coupon || req.body?.cupon || '').trim().toUpperCase();
+  if (code) coupon = (db.coupons || []).find(x => x.code.toUpperCase() === code && x.active);
+  const amount = priceWithCoupon(p, coupon);
   try {
     const ref = `order-${crypto.randomUUID()}`;
     const pref = await new Preference(client).create({ body: {
-      items: [{ id: p.id, title: p.title, quantity: 1, unit_price: p.price, currency_id: CUR }],
+      items: [{ id: p.id, title: p.title + (coupon ? ` (Cupón ${coupon.code})` : ''), quantity: 1, unit_price: amount, currency_id: CUR }],
       back_urls: { success: `${APP_URL}/resultado/exito`, failure: `${APP_URL}/resultado/fallo`, pending: `${APP_URL}/resultado/pendiente` },
       ...(publicHttps ? { auto_return: 'approved' } : {}),
       notification_url: process.env.WEBHOOK_URL || undefined,
       external_reference: ref, statement_descriptor: STORE.slice(0, 22)
     } });
-    await updateDb(async (fresh) => { fresh.orders.push({ id: ref, productId: p.id, title: p.title, amount: p.price, status: 'pending', createdAt: Date.now() }); });
-    res.json({ url: pref.init_point });
+    await updateDb(async (fresh) => { fresh.orders.push({ id: ref, productId: p.id, title: p.title, amount, originalAmount: Number(p.price), coupon: coupon ? coupon.code : null, status: 'pending', createdAt: Date.now() }); if (coupon) { const cc = fresh.coupons.find(x => x.code === coupon.code); if (cc) cc.uses = (cc.uses || 0) + 1; } });
+    res.json({ url: pref.init_point, amount });
   } catch (e) { console.error('checkout', e?.message); res.status(502).json({ error: 'No pudimos iniciar el pago. Intenta de nuevo.' }); }
 });
 
@@ -197,18 +238,20 @@ app.post('/webhooks/mp', (req, res) => {
   });
 });
 
+// — Panel Admin —
 const admin = (req, res, next) => safeEq(req.get('x-admin-key') || '', ADMIN_KEY) ? next() : res.status(403).json({ error: 'No autorizado.' });
-const view = p => ({ ...p, url: `${APP_URL}/p/${p.slug}` });
+const view = p => ({ ...p, finalPrice: finalPrice(p), url: `${APP_URL}/p/${p.slug}` });
 app.get('/api/admin/products', admin, async (_req, res) => {
   const db = await getDb();
   res.json(db.products.slice().reverse().map(view));
 });
 app.post('/api/admin/products', admin, async (req, res) => {
-  const { title, price, category, desc, img, stock } = req.body || {}, pr = Number(price);
+  const { title, price, category, desc, img, stock, offerPrice, onOffer, isFashion } = req.body || {}, pr = Number(price);
   const badImg = img && (!/^data:image\/(jpeg|png|webp);base64,[STRIPPED].test(img) || String(img).length > 400000);
   if (!title || String(title).length > 60 || !(pr > 0 && pr <= 1e6) || badImg) return res.status(400).json({ error: 'Revisa nombre, precio y foto.' });
   const p = { id: crypto.randomUUID(), slug: `${slugify(String(title))}-${crypto.randomBytes(2).toString('hex')}`, title: String(title).trim(), price: Math.round(pr * 100) / 100,
-    category: String(category || '').slice(0, 30), desc: String(desc || '').slice(0, 200), img: img || '', stock: stock === undefined || stock === '' ? 100 : Number(stock), active: true, sales: 0, views: 0, createdAt: Date.now() };
+    category: String(category || 'Moda').slice(0, 30), desc: String(desc || '').slice(0, 200), img: img || '', stock: stock === undefined || stock === '' ? 100 : Number(stock),
+    offerPrice: offerPrice ? Number(offerPrice) : null, onOffer: Boolean(onOffer), isFashion: Boolean(isFashion) || String(category || '').toLowerCase().includes('moda'), active: true, sales: 0, views: 0, createdAt: Date.now() };
   await updateDb(async (fresh) => { fresh.products.push(p); });
   res.json(view(p));
 });
@@ -226,12 +269,39 @@ app.patch('/api/admin/products/:id', admin, async (req, res) => {
     if (b.desc !== undefined) p.desc = String(b.desc).slice(0, 200);
     if (b.img !== undefined) p.img = b.img;
     if (b.stock !== undefined && Number(b.stock) >= 0) p.stock = Number(b.stock);
+    if (b.offerPrice !== undefined) p.offerPrice = b.offerPrice ? Number(b.offerPrice) : null;
+    if (b.onOffer !== undefined) p.onOffer = Boolean(b.onOffer);
+    if (b.isFashion !== undefined) p.isFashion = Boolean(b.isFashion);
   });
   if (!found) return res.status(404).json({ error: 'No existe.' });
   res.json(view(found));
 });
 app.delete('/api/admin/products/:id', admin, async (req, res) => {
   await updateDb(async (fresh) => { fresh.products = fresh.products.filter(x => x.id !== req.params.id); });
+  res.json({ ok: true });
+});
+app.get('/api/admin/coupons', admin, async (_req, res) => {
+  const db = await getDb();
+  res.json(db.coupons || []);
+});
+app.post('/api/admin/coupons', admin, async (req, res) => {
+  const code = String(req.body?.code || '').trim().toUpperCase();
+  const pct = Number(req.body?.pct);
+  if (!code || !(pct > 0 && pct < 90)) return res.status(400).json({ error: 'Código o % no válido.' });
+  let out = null;
+  await updateDb(async (fresh) => {
+    if (!fresh.coupons) fresh.coupons = [];
+    if (fresh.coupons.find(c => c.code === code)) return;
+    out = { code, pct, active: true, uses: 0 };
+    fresh.coupons.push(out);
+  });
+  res.json(out || { error: 'Ya existe' });
+});
+app.patch('/api/admin/coupons/:code', admin, async (req, res) => {
+  await updateDb(async (fresh) => {
+    const c = (fresh.coupons || []).find(x => x.code === req.params.code.toUpperCase());
+    if (c && typeof req.body?.active === 'boolean') c.active = req.body.active;
+  });
   res.json({ ok: true });
 });
 app.get('/api/admin/orders', admin, async (_req, res) => {
