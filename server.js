@@ -20,12 +20,25 @@ const MP = 'https://api.mercadopago.com';
 const headers = { Authorization: `Bearer ${MP_ACCESS_TOKEN}`, 'Content-Type': 'application/json' };
 const client = new MercadoPagoConfig({ accessToken: MP_ACCESS_TOKEN });
 
-// ── Base de datos ligera en un archivo JSON (reemplázala por Postgres/SQLite si escalas) ──
-const DB_FILE = '/tmp/db.json';
+// — Base de datos en Upstash Redis (ya no se borra) —
+const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL;
+const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
 let db = { products: [], orders: [], subs: [] };
-try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch {}
-
-const save = () => { try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } catch {} };
+async function loadDb() {
+  try {
+    if (!UPSTASH_URL || !UPSTASH_TOKEN) return;
+    const r = await fetch(UPSTASH_URL + '/get/db', { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
+    const j = await r.json();
+    if (j.result) db = { ...db, ...JSON.parse(j.result) };
+  } catch {}
+}
+async function save() {
+  try {
+    if (!UPSTASH_URL || !UPSTASH_TOKEN) return;
+    await fetch(UPSTASH_URL + '/set/db', { method: 'POST', headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(JSON.stringify(db)) });
+  } catch {}
+}
+loadDb();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => new Intl.NumberFormat('es-MX', { style: 'currency', currency: CUR, maximumFractionDigits: 2 }).format(n);
 const slugify = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'producto';
