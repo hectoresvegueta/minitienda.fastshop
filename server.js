@@ -55,7 +55,7 @@ app.get('/p/:slug', (req, res) => {
   const p = db.products.find(x => x.slug === req.params.slug && x.active);
   if (!p) return res.status(404).send(layout('No encontrado', '<p>Este producto ya no está disponible.</p><a class="btn" href="/">Ver la tienda</a>'));
   p.views = (p.views || 0) + 1; save();
-  res.send(layout(p.title, `${p.img ? `<img class="hero" alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}<h2>${esc(p.title)}</h2>${p.category ? `<span class="pill">${esc(p.category)}</span>` : ''}<p class="mu">${esc(p.desc)}</p><div class="price big">${money(p.price)}</div><button class="btn" data-pay="${esc(p.id)}">Pagar con Mercado Pago</button>`));
+  res.send(layout(p.title, `<a href="/" style="display:inline-block;background:#fff;border:1px solid #ddd;padding:10px 16px;border-radius:999px;text-decoration:none;color:#111;font-weight:800">← Volver al menú principal</a><br><br>${p.img ? `<img class="hero" alt="${esc(p.title)}" src="${esc(p.img)}">` : ''}<h2>${esc(p.title)}</h2>${p.category ? `<span class="pill">${esc(p.category)}</span>` : ''}<p class="mu">${esc(p.desc)}</p><div class="price big">${money(p.price)}</div><button class="btn" data-pay="${esc(p.id)}">Pagar con Mercado Pago</button>`));
 });
 
 // ── Pago único (Checkout Pro) ──
