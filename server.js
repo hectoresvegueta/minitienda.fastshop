@@ -35,7 +35,7 @@ async function loadDb() {
 async function save() {
   try {
     if (!UPSTASH_URL || !UPSTASH_TOKEN) return;
-    await fetch(UPSTASH_URL + '/set/db', { method: 'POST', headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(JSON.stringify(db)) });
+    await fetch(UPSTASH_URL + '/set/db/' + encodeURIComponent(JSON.stringify(db)), { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
   } catch {}
 }
 loadDb();
